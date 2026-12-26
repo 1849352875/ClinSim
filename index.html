@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>临床诊疗模拟器 · HIS &amp; DRG 临床思维工作站</title>
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('clinsim_theme_v1') || 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      } catch(e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 顶部医院状态栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-icon">✚</span>
+        <div>
+          <div class="brand-title">临床诊疗模拟器 <span class="badge-ver">v1.3</span></div>
+          <div class="brand-sub">AI 可能幻觉，临床决策以指南和带教为准</div>
+        </div>
+      </div>
+
+      <div class="dept-selector-wrap">
+        <label for="deptFilter">当前科室</label>
+        <select id="deptFilter" class="select-ctrl"></select>
+      </div>
+
+      <div class="case-selector-wrap">
+        <label for="caseSelect">接诊病例</label>
+        <select id="caseSelect" class="select-ctrl"></select>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="mode-toggle" title="切换执业场景：门诊接诊 / 急诊抢救 / 住院医多日查房">
+        <button id="btnSceneOutpatient" class="mode-btn scene-btn" data-scene="outpatient">🏥 门诊</button>
+        <button id="btnSceneEmergency" class="mode-btn scene-btn active" data-scene="emergency">🚑 急诊</button>
+        <button id="btnSceneInpatient" class="mode-btn scene-btn" data-scene="inpatient">🛏️ 住院医</button>
+      </div>
+
+      <div class="mode-toggle" title="学习模式显示鉴别诊断池与提示；硬核/OSCE模式隐藏提示纯靠自己判断">
+        <button id="btnModeLearn" class="mode-btn diff-btn active" data-mode="learn">学习</button>
+        <button id="btnModeOsce" class="mode-btn diff-btn" data-mode="osce">OSCE</button>
+      </div>
+
+      <div class="hospital-stats">
+        <div class="stat-pill" title="医院临床声誉">
+          <span class="stat-label">声誉</span>
+          <span id="statReputation" class="stat-val">100</span>
+        </div>
+        <div class="stat-pill" title="DRG 累计盈余/超支">
+          <span class="stat-label">DRG盈余</span>
+          <span id="statDrgBalance" class="stat-val positive">+¥0</span>
+        </div>
+        <div class="stat-pill" title="已完成接诊病例数">
+          <span class="stat-label">接诊</span>
+          <span id="statSolved" class="stat-val">0</span>
+        </div>
+      </div>
+
+      <button id="btnThemeToggle" class="btn btn-outline btn-sm" title="切换亮色 / 暗色界面">🌙 暗色</button>
+      <button id="btnAiSettings" class="btn btn-outline btn-sm" title="配置 DeepSeek / OpenAI 等 API Key">
+        <span id="aiModeDot" class="dot dot-offline"></span> AI 设置
+      </button>
+      <button id="btnInvite" class="btn btn-outline btn-sm">邀请同学</button>
+      <button id="btnCaseManager" class="btn btn-outline btn-sm">AI 病例库 / DLC</button>
+    </div>
+  </header>
+
+  <!-- 危急警报横幅（患者崩溃时显示） -->
+  <div id="codeBlueBanner" class="code-blue-banner hidden">
+    <div class="code-blue-left">
+      <span class="pulse-dot"></span>
+      <strong>⚠ 危急值警报 / CODE BLUE：</strong>
+      <span id="codeBlueReason">患者生命体征急剧恶化，请立即启动抢救！</span>
+    </div>
+    <div class="code-blue-right">
+      <span id="codeBlueTimer" class="timer-pill">抢救窗口倒计时: --</span>
+      <button id="btnOpenRescue" class="btn btn-danger btn-sm">立即进入抢救面板</button>
+    </div>
+  </div>
+
+  <!-- 主三栏工作区 -->
+  <main class="workspace">
+    <!-- 左栏：患者档案 + 生命体征监护 + AI 问诊对话 -->
+    <section class="panel panel-left">
+      <div class="patient-card">
+        <div class="patient-header">
+          <div class="patient-avatar" id="patientAvatar">患</div>
+          <div class="patient-meta">
+            <div class="patient-name-row">
+              <h2 id="patientName">--</h2>
+              <span id="patientGenderAge" class="tag tag-neutral">--</span>
+              <span id="patientDeptTag" class="tag tag-blue">--</span>
+              <span id="patientDiffTag" class="tag tag-warn">--</span>
+            </div>
+            <div class="patient-sub" id="patientArrival">--</div>
+            <div class="patient-sub" id="patientAllergy">过敏史：<span class="text-muted">尚未询问</span></div>
+          </div>
+          <button id="btnResetCase" class="btn btn-ghost btn-xs" title="重新接诊当前病例">重开</button>
+        </div>
+
+        <!-- 常驻实时可视化多参数床旁心电监护仪（迈瑞风格 60fps 示波器） -->
+        <div class="bedside-bezel bedside-compact" id="monitorBox">
+          <div class="bedside-screen">
+            <div class="mon-topbar">
+              <span id="monBedLabel">BED 1 · 急诊</span>
+              <span id="monAlarmBanner" class="mon-alarm ok">NORMAL</span>
+              <span id="monClock">00:00:00</span>
+            </div>
+            <div class="mon-body">
+              <div class="mon-wave-wrap">
+                <canvas id="monitorCanvas"></canvas>
+              </div>
+              <div class="mon-params">
+                <div class="mon-box mon-ecg">
+                  <div class="mon-box-head"><span>ECG</span><span id="monST1">ST +0.00</span></div>
+                  <div class="mon-big-row">
+                    <span id="monHR" class="mon-big-num">--</span>
+                    <span id="monST2" class="mon-mini-sub">bpm</span>
+                  </div>
+                </div>
+                <div class="mon-box mon-nibp">
+                  <div class="mon-box-head"><span>NIBP</span><span id="monNibpTime">00:00</span></div>
+                  <div class="mon-nibp-row">
+                    <span id="monNIBP" class="mon-med-num">--/--</span>
+                    <span id="monMAP" class="mon-map">MAP --</span>
+                  </div>
+                </div>
+                <div class="mon-box mon-spo2">
+                  <div class="mon-box-head"><span>SpO₂</span><span>%</span></div>
+                  <div class="mon-spo2-row">
+                    <span id="monSpO2" class="mon-big-num">--</span>
+                    <div id="monPlethBars" class="pleth-bars"></div>
+                  </div>
+                </div>
+                <div class="mon-box mon-resp-temp">
+                  <div class="mon-rt-col mon-resp">
+                    <span class="mon-rt-lbl">RESP</span>
+                    <strong id="monResp" class="mon-rt-val">--</strong>
+                  </div>
+                  <div class="mon-rt-col mon-temp">
+                    <span class="mon-rt-lbl">TEMP</span>
+                    <strong id="monT1" class="mon-rt-val">--</strong>
+                  </div>
+                  <div class="mon-rt-col mon-gcs">
+                    <span class="mon-rt-lbl">GCS</span>
+                    <strong id="vConscious" class="mon-rt-gcs">--</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mon-hw-keys">
+            <span id="patientStatusBadge" class="status-badge status-stable">平稳</span>
+            <div class="mon-hw-btns">
+              <button type="button" id="btnMonSilence" class="hw-btn">消音</button>
+              <button type="button" id="btnMonFreeze" class="hw-btn">冻结</button>
+              <button type="button" id="btnMonNibp" class="hw-btn">测压</button>
+              <button type="button" id="btnMonBeep" class="hw-btn">🔈音效</button>
+              <button type="button" id="btnMonZoom" class="hw-btn" title="放大全屏查看监护仪波形">⛶放大</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI 问诊对话区 -->
+      <div class="chat-section">
+        <div class="section-header">
+          <span>💬 AI 患者问诊</span>
+          <span id="chatEngineLabel" class="mini-badge">离线模拟引擎</span>
+        </div>
+        <div id="chatLog" class="chat-log"></div>
+
+        <!-- DeepSeek 网页端桥接条（选择网页桥接模式时显示） -->
+        <div id="webBridgeBar" class="web-bridge-bar hidden">
+          <div class="web-bridge-top">
+            <span class="bridge-title">🌐 DeepSeek 网页端零成本桥接</span>
+            <div class="bridge-btns">
+              <button type="button" id="btnCopySystemPrompt" class="btn btn-primary btn-xs">1. 复制病例提示词</button>
+              <a href="https://chat.deepseek.com/" target="_blank" rel="noopener noreferrer" class="btn btn-outline-dark btn-xs">2. 打开 DeepSeek</a>
+              <button type="button" id="btnTogglePasteReply" class="btn btn-success btn-xs">3. 粘贴患者回复</button>
+            </div>
+          </div>
+          <div id="webBridgePasteBox" class="bridge-paste-box hidden">
+            <textarea id="webBridgeReplyInput" rows="3" placeholder="把 DeepSeek 网页端扮演患者的回复粘贴到这里（自动解析隐藏症状并点亮病历卡）..."></textarea>
+            <div class="bridge-paste-actions">
+              <span class="text-muted">提示：先在下方输入问题（自动复制），去 DeepSeek 粘贴发送，再把回复贴回这里。</span>
+              <button type="button" id="btnSubmitBridgeReply" class="btn btn-success btn-xs">解析并写入病历</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 快捷问诊提示条 -->
+        <div class="quick-prompts" id="quickPrompts"></div>
+
+        <form id="chatForm" class="chat-input-bar">
+          <input
+            type="text"
+            id="chatInput"
+            placeholder="向患者提问（如：哪里痛？持续多久？平时吃什么药？有过敏史吗？）"
+            autocomplete="off"
+          />
+          <button type="submit" id="btnSendChat" class="btn btn-primary">提问</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 中栏：《医院计划》核心病历区（症状卡片 + 检查/报告 + 医嘱/会诊/转科） -->
+    <section class="panel panel-center">
+      <!-- 症状与体征揭秘卡片 -->
+      <div class="card symptoms-card">
+        <div class="section-header">
+          <span>📋 病历卡</span>
+          <span id="stationTime" class="mini-badge"></span><span id="symptomProgress" class="mini-badge">0 / 0</span>
+        </div>
+        <div id="symptomList" class="symptom-grid"></div>
+      </div>
+
+      <!-- 住院医模式专属：查房与多日病程推进条 -->
+      <div id="wardRoundBar" class="ward-round-bar hidden">
+        <div class="ward-round-info">
+          <span class="ward-day-pill" id="wardDayBadge">🛏️ 住院第 1 天</span>
+          <span id="wardStatusHint">已计收床位与一级护理费（¥120/天），勾选治疗医嘱后可推进至次日查房观察疗效。</span>
+        </div>
+        <button type="button" id="btnNextWardDay" class="btn btn-primary btn-xs">⏭ 推进至次日查房 (+1天)</button>
+      </div>
+
+      <!-- 核心操作 Tab（监护系统与检查报告均已独立常驻，无需切 Tab） -->
+      <div class="tabs-bar">
+        <button class="tab-btn active" data-tab="exams">🩺 查体 / 辅助检查</button>
+        <button class="tab-btn" data-tab="orders">💊 诊断与医嘱</button>
+        <button class="tab-btn" data-tab="consult">🏥 多科会诊</button>
+        <button class="tab-btn tab-rescue" data-tab="rescue">🚨 抢救处置</button>
+      </div>
+
+      <!-- 中栏上半操作区容器 -->
+      <div class="center-tabs-wrap">
+      <!-- Tab 1: 开具检查 -->
+      <div id="tab-exams" class="tab-content active">
+        <details id="stepPanel"><summary>分步查体 · 每步 1 模拟分钟</summary><div id="stepList"></div></details><div class="exam-toolbar">
+          <div class="subtab-bar" id="examCatBar"></div>
+          <div class="exam-search-wrap">
+            <input type="text" id="examSearchInput" class="text-ctrl exam-search" placeholder="🔍 检索全院 260+ 项检查（如：血常规、尿常规、便常规、生化、PET-CT、CTPA、B超、造影、mNGS、穿刺）..." autocomplete="off" />
+            <span id="examPricingBadge" class="pricing-pill" title="参照北京市医保局现行公立三甲医疗服务价格及药耗零加成">协和/北京三甲定价口径</span>
+          </div>
+        </div>
+        <div id="examGrid" class="action-grid"></div>
+      </div>
+
+      <!-- Tab 3: 诊断与医嘱 -->
+      <div id="tab-orders" class="tab-content">
+        <div class="order-block">
+          <h4>1. 确定主要诊断 / 自由输入混合诊断（支持主诊断 + 并发症 + 合并症）</h4>
+          <div class="diag-select-row">
+            <select id="finalDiagnosisSelect" class="select-ctrl full-width"></select>
+            <textarea
+              id="customDiagnosisInput"
+              class="text-ctrl full-width diag-textarea"
+              rows="2"
+              placeholder="可直接输入完整混合诊断（例：急性下壁心肌梗死合并右室梗死、心源性休克、高血压病）——结案时按本地规则评分。"
+            ></textarea>
+          </div>
+          <textarea id="rankInput" class="text-ctrl full-width" rows="2" placeholder="鉴别诊断按可能性排序，每行一项（不重复主诊断）"></textarea><div class="diag-hint-line">提示：学习模式下选中上方固定诊断会自动带入下方输入框，你可继续补充并发症、合并症或完全改写为自己的混合诊断。</div>
+        </div>
+
+        <div class="order-block">
+          <h4>2. 开具治疗医嘱 / 用药（勾选即启用，仅限游戏模拟）</h4>
+          <div id="selectedMedsBar" class="selected-meds-bar hidden"></div>
+          <div class="exam-toolbar">
+            <div class="subtab-bar" id="medCatBar"></div>
+            <div class="exam-search-wrap">
+              <input type="text" id="medSearchInput" class="text-ctrl exam-search" placeholder="🔍 检索药房 46 种药品与医嘱（如：阿司匹林、胰岛素、头孢、硝酸甘油、生长抑素）..." autocomplete="off" />
+            </div>
+          </div>
+          <div id="medGrid" class="med-grid"></div>
+          <div id="medWarningBox" class="warning-box hidden"></div>
+        </div>
+
+        <div class="order-block">
+          <h4>3. 患者去向与科室流转</h4>
+          <div class="disposition-row">
+            <select id="dispositionSelect" class="select-ctrl"></select>
+            <select id="transferDeptSelect" class="select-ctrl hidden"></select>
+          </div>
+        </div>
+
+        <div class="submit-bar">
+          <div class="submit-hint">提交后将进行 OSCE 临床质量评分、DRG 费用绩效核算与考点复盘。</div>
+          <button id="btnSubmitCase" class="btn btn-success btn-lg">确认诊断并执行医嘱（结案）</button>
+        </div>
+      </div>
+
+      <!-- Tab 4: 多科会诊 -->
+      <div id="tab-consult" class="tab-content">
+        <p class="panel-desc">遇到跨科疑难表现时，可邀请对应专科主治医师进行床旁/急会诊（每次会诊计入少量会诊费 ¥50）。</p>
+        <div id="consultDeptGrid" class="consult-grid"></div>
+        <div id="consultLog" class="consult-log"></div>
+      </div>
+
+      <!-- Tab 5: 抢救处置 -->
+      <div id="tab-rescue" class="tab-content">
+        <p class="panel-desc">按 ABCDE 急救体系完整配置 26 项抢救处置（含气道呼吸机、电除颤/复律/起搏、输血止血、生物安全负压隔离、洗胃/CRRT/绿色通道/ECMO）。</p>
+        <div class="exam-toolbar">
+          <div class="subtab-bar" id="rescueCatBar"></div>
+          <div class="exam-search-wrap">
+            <input type="text" id="rescueSearchInput" class="text-ctrl exam-search" placeholder="🔍 检索 26 项抢救处置（如：吸氧、除颤、插管、输血、负压隔离、去甲、CRRT、ECMO、PCI）..." autocomplete="off" />
+          </div>
+        </div>
+        <div id="rescueGrid" class="action-grid"></div>
+        <div id="rescueLog" class="rescue-log"></div>
+      </div>
+      </div> <!-- /center-tabs-wrap -->
+
+      <!-- 独立常驻：实时检查报告单面板（随时可见，无需切 Tab） -->
+      <div id="dockedReportsPanel" class="docked-reports-panel">
+        <div class="section-header docked-reports-header">
+          <span>报告 <span id="reportCountBadge" class="count-pill">0</span></span>
+          <span id="clockLabel"></span>
+          <button class="btn btn-ghost btn-xs" id="waitFive">+5 分</button>
+          <button class="btn btn-ghost btn-xs" id="waitNext">下一份</button>
+          <button type="button" id="btnToggleReportsExpand" class="btn btn-ghost btn-xs">展开 / 收起</button>
+        </div>
+        <div id="reportsList" class="reports-list docked-reports-body">
+          <div class="empty-state">尚未开具任何检查。在上方开单后，化验数值与影像报告将实时显示在此处。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：鉴别诊断池 + DRG 控费监控 + 临床操作日志 -->
+    <section class="panel panel-right">
+      <!-- 鉴别诊断池 -->
+      <div class="card ddx-card">
+        <div class="section-header">
+          <span>🧠 鉴别诊断池</span>
+          <span id="ddxModeHint" class="mini-badge">动态收敛中</span>
+        </div>
+        <div id="ddxContainer" class="ddx-list"></div>
+      </div>
+
+      <!-- DRG 医保控费监控 -->
+      <div class="card drg-card">
+        <div class="section-header">
+          <span>💰 DRG 医保控费实时监控</span>
+          <span id="drgPolicyTag" class="mini-badge">协和普通部/北京DRG</span>
+        </div>
+        <div class="drg-cost-row">
+          <div>
+            <div class="drg-label">当前累计费用</div>
+            <div id="drgCurrentCost" class="drg-amount">¥0</div>
+          </div>
+          <div class="drg-right-meta">
+            <div class="drg-label">病组参考标杆</div>
+            <div id="drgBenchmarkText" class="drg-bench">确诊后解锁</div>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="drgProgressBar" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="drgStatusNote" class="drg-note">提示：避免“大撒网”式无关检查，兼顾精准诊断与控费。</div>
+        <div id="costBreakdown" class="cost-breakdown"></div>
+      </div>
+
+      <!-- 诊疗时间轴 -->
+      <div class="card timeline-card">
+        <div class="section-header">
+          <span>🕒 诊疗时间轴</span>
+          <span id="turnCounter" class="mini-badge">已耗时 0 分钟</span>
+        </div>
+        <div id="timelineLog" class="timeline-log"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 弹窗 1：AI API 设置 -->
+  <div id="modalAiSettings" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="modalAiSettings"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>🤖 AI 患者大模型接入设置</h3>
+        <button class="modal-close" data-close-modal="modalAiSettings">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-tip">
+          支持三种驱动方式：<strong>① 离线模拟</strong>（开箱即玩）；<strong>② DeepSeek 网页端零成本桥接</strong>（无需 API Key，一键复制病例提示词到 chat.deepseek.com 自由对话并自动解锁病历症状）；<strong>③ API 直连</strong>（全自动对话，Key 仅存本地）。
+        </p>
+        <div class="form-group">
+          <label for="cfgAiMode">AI 患者驱动模式</label>
+          <select id="cfgAiMode" class="select-ctrl full-width">
+            <option value="offline">模式 1：离线模拟引擎（零配置直接玩）</option>
+            <option value="web_bridge">模式 2：DeepSeek 网页端桥接（零成本免 API · 推荐）</option>
+            <option value="api">模式 3：API 直连（DeepSeek / OpenAI 兼容接口）</option>
+          </select>
+        </div>
+        <div id="apiFieldsWrap">
+          <div class="form-group">
+            <label for="cfgApiPreset">快速预设</label>
+            <select id="cfgApiPreset" class="select-ctrl full-width">
+              <option value="deepseek">DeepSeek (api.deepseek.com)</option>
+              <option value="openai">OpenAI (api.openai.com)</option>
+              <option value="siliconflow">硅基流动 SiliconFlow</option>
+              <option value="custom">自定义 OpenAI 兼容地址</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="cfgBaseUrl">API Base URL</label>
+            <input type="text" id="cfgBaseUrl" class="text-ctrl full-width" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="form-group">
+            <label for="cfgModel">模型名称 (Model)</label>
+            <input type="text" id="cfgModel" class="text-ctrl full-width" placeholder="deepseek-chat" />
+          </div>
+          <div class="form-group">
+            <label for="cfgApiKey">API Key</label>
+            <input type="password" id="cfgApiKey" class="text-ctrl full-width" placeholder="sk-..." autocomplete="off" />
+            <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="cfgRememberKey"> 在此浏览器记住 Key（仅个人设备）</label>
+            <small class="text-muted">默认只保存在当前标签页会话。勿在共享设备记住 Key；不会共享给其他用户。</small>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnClearAiCfg" class="btn btn-ghost">清除 Key</button>
+        <button id="btnSaveAiCfg" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalInvite" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="modalInvite"></div>
+    <div class="modal-dialog" style="max-width:570px">
+      <div class="modal-header"><h3>邀请同学一起练习</h3><button class="modal-close" data-close-modal="modalInvite">×</button></div>
+      <div class="modal-body invite-body">
+        <p class="modal-tip">每个人使用自己的浏览器、学习进度和 AI 设置。无需账号、无需共用 API Key。当前支持同病例异步挑战及同屏小组角色扮演，不是在线实时联机。</p>
+        <section class="invite-section"><label>发起当前内置病例挑战</label><div id="inviteCode" class="invite-code"></div><button id="inviteCopy" class="btn btn-primary">复制邀请</button><p id="inviteInfo" class="text-muted"></p></section>
+        <section class="invite-section"><label for="inviteJoin">加入同学的挑战</label><div class="invite-row"><input id="inviteJoin" class="text-ctrl full-width" placeholder="粘贴挑战码，例如 CS1-7K-ES" autocomplete="off"><button id="inviteStart" class="btn btn-primary">开始练习</button></div><div id="inviteStatus" class="text-muted" role="status"></div></section>
+        <p class="text-muted">病例及学习记录默认留在本机浏览器。只有选择 API 或网页 AI 时，相关文字才会交给对应服务。仅使用脱敏或虚构病例，不能用于真实诊疗或正式考核。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：病例库与文字导入导出 -->
+  <div id="modalCaseManager" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="modalCaseManager"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>病例库与 AI 工作台</h3>
+        <button class="modal-close" data-close-modal="modalCaseManager">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="case-manager-actions">
+          <button class="btn btn-primary btn-sm" id="groupStart">当前病例 · 同屏小组</button><button id="nightStart" class="btn btn-outline btn-sm">丧尸 DLC · 最后一班车</button><button id="btnExportCurrentCase" class="btn btn-outline btn-sm">复制当前病例文字</button>
+          <button id="btnImportCaseToggle" class="btn btn-primary btn-sm">粘贴导入 / AI 生成</button>
+        </div>
+        <div id="importCaseBox" class="import-box hidden case-workbench">
+          <div class="cw-header"><div><strong>粘贴病例，自动整理</strong><div class="text-muted">教材、病例讨论、AI 回复都可以粘贴；提交前先核对资料。</div></div><span id="cwMode" class="cw-mode"></span></div>
+          <label for="cwTask">操作</label>
+          <select id="cwTask" class="select-ctrl"><option value="import">整理已有病例</option><option value="generate">生成虚构教学病例</option></select>
+          <label for="importCaseTextarea">输入病例资料或生成要求</label>
+          <textarea id="importCaseTextarea" rows="6" placeholder="直接粘贴病历、教材病例或 AI 回复，也可以描述你想生成的教学病例。请先去除患者身份信息。"></textarea>
+          <div class="cw-buttons">
+            <button id="cwParse" class="btn btn-primary btn-sm">识别并预览</button>
+            <button id="cwCopyPrompt" class="btn btn-outline btn-sm">复制给网页 AI 整理</button>
+            <button id="cwTemplate" class="btn btn-outline btn-sm">查看文字模板</button>
+          </div>
+          <div id="importMsg" class="cw-status" role="status"></div>
+          <div id="cwPreviewBox" class="hidden">
+            <label for="cwPreview">整理结果（直接修改文字即可）</label>
+            <textarea id="cwPreview" rows="12" placeholder="AI 整理结果"></textarea>
+            <button id="cwCheck" class="btn btn-outline btn-sm">重新检查</button>
+            <div id="cwValidation" class="cw-validation" role="status"></div>
+            <label class="cw-confirm"><input type="checkbox" id="cwReviewed"> 我已核对资料、诊断及医嘱，仅用于教学模拟。</label>
+            <button id="btnConfirmImport" class="btn btn-success btn-sm" disabled>确认导入病例库</button>
+          </div>
+          <div class="text-muted cw-foot">离线模式识别带字段的文字；网页 AI 模式复制提示词并粘贴回复；API 模式可直接整理。原有病例不会被覆盖。</div>
+        </div>
+        <details class="stationBox"><summary>OSCE 错题本 · 本机历史</summary><button type="button" id="exportBook" class="btn btn-outline btn-sm">复制全部错题复盘文字</button><div id="reviewList"></div></details>
+        <div id="studyFilters" class="studyFilters"></div>
+        <div id="caseLibraryList" class="case-library-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：结案成绩单（OSCE + DRG + 考研复盘） -->
+  <div id="modalSettlement" class="modal hidden">
+    <div class="modal-backdrop" data-close-modal="modalSettlement"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>📊 结案评估报告 · OSCE 临床评分 &amp; DRG 绩效</h3>
+        <button class="modal-close" data-close-modal="modalSettlement">×</button>
+      </div>
+      <div class="modal-body" id="settlementBody"></div>
+      <div class="modal-footer">
+        <button id="btnReplayCase" class="btn btn-outline">重做本病例</button>
+        <button id="btnNextCase" class="btn btn-primary">接诊下一位患者 →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示容器 -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- 模块脚本（按依赖顺序加载，兼容直接双击 file:// 打开） -->
+  <script src="js/exams_catalog.js"></script>
+  <script src="js/catalog.js"></script>
+  <script src="js/cases.js"></script>
+  <script src="js/special_cases.js"></script>
+  <script src="js/ai_engine.js"></script>
+  <script src="js/monitor.js"></script>
+  <script src="js/station.js"></script>
+  <script src="js/assessment.js"></script>
+  <dialog id="nightDialog"><form method="dialog"><button style="float:right">返回病例库 ×</button></form><b>汉州 / 丧尸急诊</b><div id="nightPanel"></div><small>虚构剧情 · 不计入医学成绩或生涯</small></dialog>
+  <dialog id="groupDialog" class="stationBox"><form method="dialog"><button class="btn btn-outline btn-sm" style="float:right">退出小组</button></form>
+        <strong id="groupTime"></strong><div id="roleBar" class="studyFilters">
+          <button class="btn btn-outline btn-sm" data-role="operator">操作者</button>
+          <button class="btn btn-outline btn-sm" data-role="patient">标准化病人</button>
+          <button class="btn btn-outline btn-sm" data-role="judge">考官</button>
+          <button class="btn btn-primary btn-sm" data-role="hide">遮屏交接</button>
+        </div><div id="roleView"></div></dialog>
+  <script src="js/group.js"></script>
+  <script src="js/night.js"></script>
+  <script src="js/case_text.js"></script>
+  <script src="js/invite.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
